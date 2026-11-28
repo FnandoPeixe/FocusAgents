@@ -93,7 +93,6 @@ npx expo start
 3. Modelo gratuito na internet: as respostas dos agentes vêm de um serviço público sem chave. Sem internet, o sistema recorre às respostas locais de contingência (fallback). O texto das sessões sai do aparelho nesse pedido.
 
 ## Próximas evoluções
-- Integração completa com LLM: Conectar e refinar os prompts dos agentes (Analista de Padrões, Agente Orientador e Agente Reflexivo) com respostas reais e validação de formato.
 
 - Cálculo 100% dinâmico de métricas: Atualizar os gráficos de horário, picos de rolagem e médias semanais exclusivamente a partir do histórico real de sessões e interações do usuário.
 
