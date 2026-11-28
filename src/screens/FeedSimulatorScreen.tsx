@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -38,8 +39,10 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
   const [customInput, setCustomInput] = useState('');
   const [recommendation, setRecommendation] = useState<GuideRecommendation | null>(null);
   const [chosenActivity, setChosenActivity] = useState<string | null>(null);
+  const [isLoadingGuide, setIsLoadingGuide] = useState(false);
 
   const lastScrollTimeRef = useRef<number>(Date.now());
+  const isInterveningRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (modalVisible) return;
@@ -49,7 +52,31 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
     return () => clearInterval(timer);
   }, [modalVisible]);
 
+const requestIdRef = useRef<number>(0);
+
+const fetchRecommendation = async (intent: IntentionTag, text: string) => {
+  const currentReqId = ++requestIdRef.current;
+  setIsLoadingGuide(true);
+  try {
+    const rec = await guideUserWithAgent({
+      intention: intent,
+      customText: text.trim() || undefined,
+      appName: activeApp.name,
+    });
+    if (currentReqId === requestIdRef.current) {
+      setRecommendation(rec);
+    }
+  } finally {
+    if (currentReqId === requestIdRef.current) {
+      setIsLoadingGuide(false);
+    }
+  }
+};
+
   const triggerIntervention = async (customReason?: string) => {
+    if (isInterveningRef.current) return;
+    isInterveningRef.current = true;
+
     const hour = new Date().getHours();
     const isEvening = hour >= 19 || hour < 5;
 
@@ -67,17 +94,13 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
         `Você está rolando o feed há ${Math.max(1, Math.floor(elapsedSeconds / 60))} min.`
     );
     setChosenActivity(null);
-    const rec = await guideUserWithAgent({
-      intention: selectedIntention,
-      customText: customInput,
-      appName: activeApp.name,
-    });
-    setRecommendation(rec);
     setModalVisible(true);
+
+    await fetchRecommendation(selectedIntention, customInput);
   };
 
   useEffect(() => {
-    if (modalVisible) return;
+    if (modalVisible || isInterveningRef.current) return;
     const hour = new Date().getHours();
     const isEvening = hour >= 19 || hour < 5;
     const res = evaluateSessionRules({
@@ -102,18 +125,22 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
   };
 
   const handleSelectIntention = async (intent: IntentionTag) => {
+    if (isLoadingGuide) return;
     setSelectedIntention(intent);
-    const rec = await guideUserWithAgent({
-      intention: intent,
-      customText: customInput,
-      appName: activeApp.name,
-    });
-    setRecommendation(rec);
+    setChosenActivity(null);
+    await fetchRecommendation(intent, customInput);
+  };
+
+  const handleSendCustomText = async () => {
+    if (!customInput.trim() || isLoadingGuide) return;
+    setChosenActivity(null);
+    await fetchRecommendation(selectedIntention, customInput);
   };
 
   const handleContinueAnyway = () => {
     setRapidScrolls(0);
     setModalVisible(false);
+    isInterveningRef.current = false;
   };
 
   const handleFinishSession = () => {
@@ -124,6 +151,7 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
       scrollSpikes: Math.max(1, Math.floor(rapidScrolls / 3)),
       period: 'evening',
     });
+    isInterveningRef.current = false;
     setModalVisible(false);
     onCloseSimulator();
   };
@@ -212,16 +240,41 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
               })}
             </View>
 
-            <TextInput
-              style={styles.input}
-              placeholder="Ou me conte com suas próprias palavras..."
-              placeholderTextColor="#8B9590"
-              value={customInput}
-              onChangeText={setCustomInput}
-              onSubmitEditing={() => handleSelectIntention(selectedIntention)}
-            />
+            <View style={styles.inputRow}>
+              <TextInput
+                style={styles.input}
+                placeholder="Ou me conte com suas próprias palavras..."
+                placeholderTextColor="#8B9590"
+                value={customInput}
+                onChangeText={setCustomInput}
+                returnKeyType="send"
+                onSubmitEditing={handleSendCustomText}
+              />
+              <Pressable
+                style={({ pressed }) => [
+                  styles.sendBtn,
+                  (!customInput.trim() || isLoadingGuide) && styles.sendBtnDisabled,
+                  pressed && styles.pressed,
+                ]}
+                onPress={handleSendCustomText}
+                disabled={!customInput.trim() || isLoadingGuide}
+                accessibilityRole="button"
+                accessibilityLabel="Enviar resposta ao Agente Orientador"
+              >
+                <Ionicons name="send" size={16} color="#FFFFFF" />
+              </Pressable>
+            </View>
 
-            {recommendation && (
+            {isLoadingGuide && (
+              <View style={styles.loadingRow}>
+                <ActivityIndicator size="small" color="#4A7C59" />
+                <Text style={styles.loadingText}>
+                  Agente Orientador pensando em sugestões...
+                </Text>
+              </View>
+            )}
+
+            {!isLoadingGuide && recommendation && (
               <View style={styles.recBox}>
                 <Text style={styles.recAck}>{recommendation.acknowledgment}</Text>
                 <View style={styles.altRow}>
@@ -370,7 +423,14 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: '#EAF2EC', borderColor: '#4A7C59' },
   chipText: { color: '#4A5550', fontWeight: '600', fontSize: 13 },
   chipTextActive: { color: '#2F5B3E' },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 14,
+  },
   input: {
+    flex: 1,
     borderWidth: 1,
     borderColor: '#E0E6E2',
     borderRadius: 12,
@@ -378,7 +438,29 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 14,
     color: '#1E2A24',
-    marginBottom: 14,
+  },
+  sendBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: '#4A7C59',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sendBtnDisabled: {
+    backgroundColor: '#B8C6BD',
+  },
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    marginBottom: 10,
+  },
+  loadingText: {
+    fontSize: 13,
+    color: '#4A7C59',
+    fontWeight: '600',
   },
   recBox: { marginBottom: 14 },
   recAck: { fontSize: 13, color: '#4A5550', lineHeight: 18, marginBottom: 10 },
