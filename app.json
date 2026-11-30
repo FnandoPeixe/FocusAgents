@@ -1,5 +1,23 @@
 {
-  "plugins": [
-    "expo-status-bar"
-  ]
+  "expo": {
+    "name": "FocusAgents",
+    "slug": "focus-agents",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      "expo-status-bar"
+    ],
+    "android": {
+      "package": "com.focusagents.app",
+      "permissions": [
+        "android.permission.PACKAGE_USAGE_STATS"
+      ]
+    },
+    "extra": {
+      "eas": {
+        "projectId": "8b9d8b13-9f52-4b64-845f-230713577905"
+      }
+    }
+  }
 }

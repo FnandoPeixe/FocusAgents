@@ -290,8 +290,12 @@ export const InsightsScreen: React.FC = () => {
   const { pendingSuggestion, approveSuggestion, dismissSuggestion, offerSuggestion, rules, sessions } =
     useAppContext();
   const [weeklySummary, setWeeklySummary] = useState<string | null>(null);
+  const lastFetchedLimitRef = React.useRef<number | null>(null);
 
   useEffect(() => {
+    if (lastFetchedLimitRef.current === rules.eveningLimitMinutes) return;
+    lastFetchedLimitRef.current = rules.eveningLimitMinutes;
+
     let cancelled = false;
     generateReflectiveSuggestion(rules.eveningLimitMinutes, sessions).then((result) => {
       if (cancelled) return;
@@ -301,7 +305,7 @@ export const InsightsScreen: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [rules.eveningLimitMinutes, sessions, offerSuggestion]);
+  }, [rules.eveningLimitMinutes]);
 
   const maxMins = Math.max(...WEEK_DAYS.map((item) => item.mins));
   const average = Math.round(

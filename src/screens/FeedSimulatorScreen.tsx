@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -43,6 +42,8 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
 
   const lastScrollTimeRef = useRef<number>(Date.now());
   const isInterveningRef = useRef<boolean>(false);
+  const requestIdRef = useRef<number>(0);
+  const cooldownUntilRef = useRef<number>(0);
 
   useEffect(() => {
     if (modalVisible) return;
@@ -52,446 +53,216 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
     return () => clearInterval(timer);
   }, [modalVisible]);
 
-const requestIdRef = useRef<number>(0);
-
-const fetchRecommendation = async (intent: IntentionTag, text: string) => {
-  const currentReqId = ++requestIdRef.current;
-  setIsLoadingGuide(true);
-  try {
-    const rec = await guideUserWithAgent({
-      intention: intent,
-      customText: text.trim() || undefined,
-      appName: activeApp.name,
-    });
-    if (currentReqId === requestIdRef.current) {
-      setRecommendation(rec);
+  const fetchRecommendation = async (intent: IntentionTag, text: string) => {
+    const currentReqId = ++requestIdRef.current;
+    setIsLoadingGuide(true);
+    try {
+      const rec = await guideUserWithAgent({
+        intention: intent,
+        customText: text.trim() || undefined,
+        appName: activeApp.name,
+      });
+      if (currentReqId === requestIdRef.current) {
+        setRecommendation(rec);
+      }
+    } finally {
+      if (currentReqId === requestIdRef.current) {
+        setIsLoadingGuide(false);
+      }
     }
-  } finally {
-    if (currentReqId === requestIdRef.current) {
-      setIsLoadingGuide(false);
-    }
-  }
-};
+  };
 
   const triggerIntervention = async (customReason?: string) => {
-    if (isInterveningRef.current) return;
+    if (isInterveningRef.current || modalVisible) return;
+    if (Date.now() < cooldownUntilRef.current) return;
+
     isInterveningRef.current = true;
-
-    const hour = new Date().getHours();
-    const isEvening = hour >= 19 || hour < 5;
-
-    const evalResult = evaluateSessionRules({
-      app: activeApp,
-      elapsedSeconds,
-      rapidScrollCount: rapidScrolls,
-      rules,
-      isEvening,
-    });
-
+    
+   const hour = new Date().getHours();
+    const period = hour < 12 ? 'esta manhã' : hour < 18 ? 'esta tarde' : 'nesta noite';
     setAlertReason(
       customReason ||
-        evalResult.reason ||
-        `Você está rolando o feed há ${Math.max(1, Math.floor(elapsedSeconds / 60))} min.`
+        `Você está rolando há ${elapsedSeconds} segundo${elapsedSeconds === 1 ? '' : 's'} ${period}. Que tal pausar um instante?`
     );
-    setChosenActivity(null);
     setModalVisible(true);
-
     await fetchRecommendation(selectedIntention, customInput);
   };
 
-  useEffect(() => {
-    if (modalVisible || isInterveningRef.current) return;
-    const hour = new Date().getHours();
-    const isEvening = hour >= 19 || hour < 5;
-    const res = evaluateSessionRules({
-      app: activeApp,
-      elapsedSeconds,
-      rapidScrollCount: rapidScrolls,
-      rules,
-      isEvening,
-    });
-    if (res.shouldIntervene) {
-      triggerIntervention(res.reason);
-    }
-  }, [elapsedSeconds, rapidScrolls, modalVisible]);
-
-  const handleScroll = () => {
-    const now = Date.now();
-    const delta = now - lastScrollTimeRef.current;
-    lastScrollTimeRef.current = now;
-    if (delta < 350) {
-      setRapidScrolls((prev) => prev + 1);
-    }
-  };
-
-  const handleSelectIntention = async (intent: IntentionTag) => {
-    if (isLoadingGuide) return;
-    setSelectedIntention(intent);
-    setChosenActivity(null);
-    await fetchRecommendation(intent, customInput);
-  };
-
-  const handleSendCustomText = async () => {
-    if (!customInput.trim() || isLoadingGuide) return;
-    setChosenActivity(null);
-    await fetchRecommendation(selectedIntention, customInput);
-  };
-
-  const handleContinueAnyway = () => {
-    setRapidScrolls(0);
+  const closeModal = () => {
     setModalVisible(false);
     isInterveningRef.current = false;
+    cooldownUntilRef.current = Date.now() + 30_000;
   };
 
-  const handleFinishSession = () => {
+  const finishSession = () => {
     recordSession({
-      appId: activeApp.id,
       appName: activeApp.name,
-      durationMinutes: Math.max(1, Math.ceil(elapsedSeconds / 60)),
-      scrollSpikes: Math.max(1, Math.floor(rapidScrolls / 3)),
-      period: 'evening',
+      elapsedSeconds,
+      rapidScrolls,
+      chosenActivity,
+      intention: selectedIntention,
+      customText: customInput.trim() || undefined,
     });
-    isInterveningRef.current = false;
-    setModalVisible(false);
+    closeModal();
     onCloseSimulator();
   };
 
+  const handleScroll = () => {
+    const now = Date.now();
+    if (now - lastScrollTimeRef.current < 650) {
+      setRapidScrolls((previous) => previous + 1);
+    }
+    lastScrollTimeRef.current = now;
+  };
+
+  useEffect(() => {
+    if (modalVisible) return;
+
+    const decision = evaluateSessionRules({
+      elapsedSeconds,
+      rapidScrolls,
+      appName: activeApp.name,
+    });
+
+    if (decision?.shouldIntervene) {
+      triggerIntervention(decision.reason);
+    }
+  }, [elapsedSeconds, rapidScrolls, modalVisible]);
+
   return (
     <View style={styles.container}>
-      <View style={styles.topBar}>
-        <View>
-          <Text style={styles.simLabel}>SIMULADOR · {activeApp.name.toUpperCase()}</Text>
-          <Text style={styles.timerText}>
-            Sessão: {Math.floor(elapsedSeconds / 60)}m {elapsedSeconds % 60}s · Rolagens rápidas:{' '}
-            {rapidScrolls}
-          </Text>
-        </View>
-        <Pressable
-          style={({ pressed }) => [styles.exitBtn, pressed && styles.pressed]}
-          onPress={handleFinishSession}
-          accessibilityRole="button"
-          accessibilityLabel="Encerrar sessão"
-        >
-          <Text style={styles.exitBtnText}>Encerrar</Text>
+      <View style={styles.header}>
+        <Pressable onPress={onCloseSimulator} accessibilityLabel="Fechar simulador">
+          <Ionicons name="close" size={26} />
         </Pressable>
+        <Text style={styles.headerTitle}>{activeApp.name}</Text>
+        <Text style={styles.timer}>{elapsedSeconds}s</Text>
       </View>
 
-      <Pressable
-        style={({ pressed }) => [styles.demoTriggerBtn, pressed && styles.pressed]}
-        onPress={() => triggerIntervention('Você está rolando o feed há 20 min.')}
-        accessibilityRole="button"
-        accessibilityLabel="Testar intervenção do Agente Orientador agora"
-      >
-        <Ionicons name="compass-outline" size={16} color="#234832" />
-        <Text style={styles.demoTriggerText}>Testar intervenção do Agente Orientador agora</Text>
-      </Pressable>
-
       <ScrollView
-        style={styles.feed}
+        contentContainerStyle={styles.feed}
         onScroll={handleScroll}
-        scrollEventThrottle={120}
+        scrollEventThrottle={16}
       >
-        {[...MOCK_POSTS, ...MOCK_POSTS, ...MOCK_POSTS].map((post, idx) => (
-          <View key={`${post.id}-${idx}`} style={styles.postCard}>
-            <View style={styles.postHead}>
-              <View style={styles.postAvatar}>
-                <Ionicons name="person" size={14} color="#24566A" />
-              </View>
-              <Text style={styles.postAuthor}>@{post.author}</Text>
-            </View>
-            <Text style={styles.postBody}>{post.text}</Text>
+        {MOCK_POSTS.map((post) => (
+          <View key={post.id} style={styles.post}>
+            <Text style={styles.author}>{post.author}</Text>
+            <Text style={styles.postText}>{post.text}</Text>
           </View>
         ))}
       </ScrollView>
 
-      <Modal visible={modalVisible} transparent animationType="slide">
-        <View style={styles.backdrop}>
-          <View style={styles.sheet}>
-            <View style={styles.handle} />
-            <View style={styles.agentBadge}>
-              <Text style={styles.agentBadgeText}>● Agente Orientador</Text>
-            </View>
-            <Text style={styles.subPrompt}>Um momento para se escutar</Text>
-            <Text style={styles.mainTitle}>
-              {alertReason} O que você procura agora?
-            </Text>
+      {modalVisible && (
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Hora de fazer uma pausa</Text>
+            <Text style={styles.alertReason}>{alertReason}</Text>
 
-            <View style={styles.chipsRow}>
-              {INTENTIONS.map((intent) => {
-                const active = selectedIntention === intent;
-                return (
+            <Text style={styles.sectionLabel}>Por que você abriu o feed?</Text>
+            <View style={styles.intentions}>
+              {INTENTIONS.map((intention) => (
+                <Pressable
+                  key={intention}
+                  style={[
+                    styles.intention,
+                    selectedIntention === intention && styles.intentionSelected,
+                  ]}
+                  onPress={() => {
+                    setSelectedIntention(intention);
+                    fetchRecommendation(intention, customInput);
+                  }}
+                >
+                  <Text>{intention}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <TextInput
+              value={customInput}
+              onChangeText={setCustomInput}
+              onBlur={() => fetchRecommendation(selectedIntention, customInput)}
+              placeholder="Conte mais, se quiser"
+              style={styles.input}
+              multiline
+            />
+
+            {isLoadingGuide ? (
+              <ActivityIndicator style={styles.loading} />
+            ) : recommendation ? (
+              <View style={styles.recommendation}>
+                <Text style={styles.recommendationTitle}>{recommendation.title}</Text>
+                {recommendation.activities.map((activity) => (
                   <Pressable
-                    key={intent}
-                    style={({ pressed }) => [
-                      styles.chip,
-                      active && styles.chipActive,
-                      pressed && styles.pressed,
+                    key={activity}
+                    style={[
+                      styles.activity,
+                      chosenActivity === activity && styles.activitySelected,
                     ]}
-                    onPress={() => handleSelectIntention(intent)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    accessibilityLabel={`Intenção: ${intent}`}
+                    onPress={() => setChosenActivity(activity)}
                   >
-                    <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                      {intent}
-                    </Text>
+                    <Text>{activity}</Text>
                   </Pressable>
-                );
-              })}
-            </View>
+                ))}
+              </View>
+            ) : null}
 
-            <View style={styles.inputRow}>
-              <TextInput
-                style={styles.input}
-                placeholder="Ou me conte com suas próprias palavras..."
-                placeholderTextColor="#8B9590"
-                value={customInput}
-                onChangeText={setCustomInput}
-                returnKeyType="send"
-                onSubmitEditing={handleSendCustomText}
-              />
-              <Pressable
-                style={({ pressed }) => [
-                  styles.sendBtn,
-                  (!customInput.trim() || isLoadingGuide) && styles.sendBtnDisabled,
-                  pressed && styles.pressed,
-                ]}
-                onPress={handleSendCustomText}
-                disabled={!customInput.trim() || isLoadingGuide}
-                accessibilityRole="button"
-                accessibilityLabel="Enviar resposta ao Agente Orientador"
-              >
-                <Ionicons name="send" size={16} color="#FFFFFF" />
+            <View style={styles.actions}>
+              <Pressable style={styles.secondaryAction} onPress={closeModal}>
+                <Text>Continuar por enquanto</Text>
+              </Pressable>
+              <Pressable style={styles.primaryAction} onPress={finishSession}>
+                <Text style={styles.primaryText}>Encerrar sessão</Text>
               </Pressable>
             </View>
-
-            {isLoadingGuide && (
-              <View style={styles.loadingRow}>
-                <ActivityIndicator size="small" color="#4A7C59" />
-                <Text style={styles.loadingText}>
-                  Agente Orientador pensando em sugestões...
-                </Text>
-              </View>
-            )}
-
-            {!isLoadingGuide && recommendation && (
-              <View style={styles.recBox}>
-                <Text style={styles.recAck}>{recommendation.acknowledgment}</Text>
-                <View style={styles.altRow}>
-                  {recommendation.alternatives.map((alt) => (
-                    <Pressable
-                      key={alt.id}
-                      style={({ pressed }) => [
-                        styles.altCard,
-                        chosenActivity === alt.title && styles.altCardSelected,
-                        pressed && styles.pressed,
-                      ]}
-                      onPress={() => setChosenActivity(alt.title)}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: chosenActivity === alt.title }}
-                    >
-                      <Text style={styles.altTitle}>{alt.title}</Text>
-                      <Text style={styles.altSub}>{alt.subtitle}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-                {chosenActivity && (
-                  <Pressable
-                    style={({ pressed }) => [styles.doneBtn, pressed && styles.pressed]}
-                    onPress={handleFinishSession}
-                    accessibilityRole="button"
-                  >
-                    <Text style={styles.doneBtnText}>
-                      Iniciar "{chosenActivity}" e sair do feed
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
-            )}
-
-            <Pressable
-              style={({ pressed }) => [styles.continueBtn, pressed && styles.pressed]}
-              onPress={handleContinueAnyway}
-              accessibilityRole="button"
-            >
-              <Text style={styles.continueText}>Continuar rolando mesmo assim</Text>
-            </Pressable>
-            <Text style={styles.footerNote}>
-              A escolha é sua. Sem julgamentos.
-            </Text>
           </View>
         </View>
-      </Modal>
+      )}
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F6F7F5', paddingTop: 48 },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  container: { flex: 1, backgroundColor: '#fff' },
+  header: {
+    height: 56,
     paddingHorizontal: 16,
-    paddingBottom: 10,
-  },
-  simLabel: { fontSize: 11, fontWeight: '700', color: '#3D6B7D', letterSpacing: 0.6 },
-  timerText: { fontSize: 13, color: '#4A5550', marginTop: 2 },
-  exitBtn: {
-    backgroundColor: '#E5EAE7',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 12,
-  },
-  exitBtnText: { color: '#24312B', fontWeight: '600', fontSize: 13 },
-  pressed: { opacity: 0.72 },
-  demoTriggerBtn: {
-    marginHorizontal: 16,
-    marginBottom: 10,
-    backgroundColor: '#EAF2EC',
-    borderColor: '#BFD3C4',
-    borderWidth: 1,
-    padding: 10,
-    borderRadius: 12,
-    alignItems: 'center',
     flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 8,
-    minHeight: 44,
-  },
-  demoTriggerText: { color: '#2F5B3E', fontWeight: '600', fontSize: 13 },
-  feed: { flex: 1, paddingHorizontal: 16 },
-  postCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#ECEFEA',
-  },
-  postHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-  postAvatar: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: '#E7F0F3',
     alignItems: 'center',
+    gap: 12,
+  },
+  headerTitle: { flex: 1, fontSize: 17, fontWeight: '700' },
+  timer: { color: '#666' },
+  feed: { padding: 16, gap: 12 },
+  post: { padding: 16, borderRadius: 12, backgroundColor: '#f5f5f5' },
+  author: { fontWeight: '700', marginBottom: 8 },
+  postText: { fontSize: 16, lineHeight: 22 },
+  modalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'center',
-  },
-  postAuthor: { fontWeight: '700', color: '#24312B' },
-  postBody: { color: '#4A5550', lineHeight: 20 },
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(20, 28, 24, 0.45)',
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
     padding: 20,
-    paddingBottom: 32,
   },
-  handle: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: '#D6DDD8',
-    alignSelf: 'center',
-    marginBottom: 14,
+  modalCard: {
+    maxHeight: '90%',
+    borderRadius: 16,
+    backgroundColor: '#fff',
+    padding: 20,
   },
-  agentBadge: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#EAF2EC',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    marginBottom: 8,
-  },
-  agentBadgeText: { color: '#2F5B3E', fontSize: 12, fontWeight: '600' },
-  subPrompt: { fontSize: 13, color: '#6D7873', marginBottom: 4 },
-  mainTitle: { fontSize: 20, fontWeight: '700', color: '#1E2A24', lineHeight: 26, marginBottom: 14 },
-  chipsRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: '#D5DDD7',
-    backgroundColor: '#FAFBF9',
-  },
-  chipActive: { backgroundColor: '#EAF2EC', borderColor: '#4A7C59' },
-  chipText: { color: '#4A5550', fontWeight: '600', fontSize: 13 },
-  chipTextActive: { color: '#2F5B3E' },
-  inputRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 14,
-  },
-  input: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: '#E0E6E2',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 14,
-    color: '#1E2A24',
-  },
-  sendBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: '#4A7C59',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sendBtnDisabled: {
-    backgroundColor: '#B8C6BD',
-  },
-  loadingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 12,
-    marginBottom: 10,
-  },
-  loadingText: {
-    fontSize: 13,
-    color: '#4A7C59',
-    fontWeight: '600',
-  },
-  recBox: { marginBottom: 14 },
-  recAck: { fontSize: 13, color: '#4A5550', lineHeight: 18, marginBottom: 10 },
-  altRow: { flexDirection: 'row', gap: 10 },
-  altCard: {
-    flex: 1,
-    backgroundColor: '#F4F7F5',
-    borderRadius: 14,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#E3EAE5',
-  },
-  altCardSelected: { borderColor: '#4A7C59', backgroundColor: '#EAF2EC' },
-  altTitle: { fontWeight: '700', color: '#1E2A24', fontSize: 14, marginBottom: 4 },
-  altSub: { fontSize: 12, color: '#6D7873' },
-  doneBtn: {
-    marginTop: 10,
-    backgroundColor: '#4A7C59',
-    paddingVertical: 11,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  doneBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
-  continueBtn: {
-    borderWidth: 1,
-    borderColor: '#DCE3DE',
-    borderRadius: 12,
-    paddingVertical: 12,
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  continueText: { color: '#3D6B7D', fontWeight: '600', fontSize: 14 },
-  footerNote: { textAlign: 'center', color: '#8B9590', fontSize: 12, marginTop: 8 },
+  modalTitle: { fontSize: 20, fontWeight: '700', marginBottom: 8 },
+  alertReason: { color: '#555', marginBottom: 16 },
+  sectionLabel: { fontWeight: '700', marginBottom: 8 },
+  intentions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  intention: { borderWidth: 1, borderColor: '#ccc', borderRadius: 20, paddingVertical: 8, paddingHorizontal: 12 },
+  intentionSelected: { borderColor: '#222', backgroundColor: '#eee' },
+  input: { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 10, minHeight: 44 },
+  loading: { marginVertical: 16 },
+  recommendation: { marginTop: 12 },
+  recommendationTitle: { fontWeight: '700', marginBottom: 8 },
+  activity: { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 10, marginTop: 6 },
+  activitySelected: { borderColor: '#222', backgroundColor: '#eee' },
+  actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 16 },
+  secondaryAction: { padding: 12 },
+  primaryAction: { backgroundColor: '#222', borderRadius: 8, padding: 12 },
+  primaryText: { color: '#fff', fontWeight: '700' },
 });
+  

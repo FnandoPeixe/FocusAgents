@@ -5,9 +5,7 @@ import {
   SessionRecord,
 } from '../types/focusAgents';
 
-const GEMINI_API_KEY = (
-  globalThis as { process?: { env?: Record<string, string | undefined> } }
-).process?.env?.EXPO_PUBLIC_GEMINI_API_KEY;
+const GEMINI_API_KEY = process?.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '';
 
 // Cache curto para evitar chamadas duplicadas do mesmo agente em rajada
 const recentResponses = new Map<string, { timestamp: number; data: unknown }>();
