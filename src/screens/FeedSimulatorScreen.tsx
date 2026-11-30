@@ -77,31 +77,35 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
     if (Date.now() < cooldownUntilRef.current) return;
 
     isInterveningRef.current = true;
-    
-   const hour = new Date().getHours();
+
+    const hour = new Date().getHours();
     const period = hour < 12 ? 'esta manhã' : hour < 18 ? 'esta tarde' : 'nesta noite';
     setAlertReason(
       customReason ||
         `Você está rolando há ${elapsedSeconds} segundo${elapsedSeconds === 1 ? '' : 's'} ${period}. Que tal pausar um instante?`
     );
+    setChosenActivity(null);
     setModalVisible(true);
     await fetchRecommendation(selectedIntention, customInput);
   };
 
   const closeModal = () => {
+    setRapidScrolls(0);
     setModalVisible(false);
     isInterveningRef.current = false;
     cooldownUntilRef.current = Date.now() + 30_000;
   };
 
   const finishSession = () => {
+    const hour = new Date().getHours();
+    const period = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+
     recordSession({
+      appId: activeApp.id,
       appName: activeApp.name,
-      elapsedSeconds,
-      rapidScrolls,
-      chosenActivity,
-      intention: selectedIntention,
-      customText: customInput.trim() || undefined,
+      durationMinutes: Math.max(1, Math.ceil(elapsedSeconds / 60)),
+      scrollSpikes: Math.max(1, Math.floor(rapidScrolls / 3)),
+      period,
     });
     closeModal();
     onCloseSimulator();
@@ -116,37 +120,51 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
   };
 
   useEffect(() => {
-    if (modalVisible) return;
+    if (modalVisible || isInterveningRef.current) return;
+    if (Date.now() < cooldownUntilRef.current) return;
+
+    const hour = new Date().getHours();
+    const isEvening = hour >= 19 || hour < 5;
 
     const decision = evaluateSessionRules({
+      app: activeApp,
       elapsedSeconds,
-      rapidScrolls,
-      appName: activeApp.name,
+      rapidScrollCount: rapidScrolls,
+      rules,
+      isEvening,
     });
 
-    if (decision?.shouldIntervene) {
+    if (decision.shouldIntervene) {
       triggerIntervention(decision.reason);
     }
-  }, [elapsedSeconds, rapidScrolls, modalVisible]);
+  }, [elapsedSeconds, rapidScrolls, modalVisible, activeApp, rules]);
 
   return (
     <View style={styles.container}>
       <View style={styles.header}>
         <Pressable onPress={onCloseSimulator} accessibilityLabel="Fechar simulador">
-          <Ionicons name="close" size={26} />
+          <Ionicons name="close" size={26} color="#1E2A24" />
         </Pressable>
         <Text style={styles.headerTitle}>{activeApp.name}</Text>
         <Text style={styles.timer}>{elapsedSeconds}s</Text>
       </View>
+
+      <Pressable
+        style={styles.demoTriggerBtn}
+        onPress={() => triggerIntervention('Você está rolando o feed há 20 min.')}
+      >
+        <Ionicons name="compass-outline" size={16} color="#234832" />
+        <Text style={styles.demoTriggerText}>Testar intervenção do Agente Orientador agora</Text>
+      </Pressable>
 
       <ScrollView
         contentContainerStyle={styles.feed}
         onScroll={handleScroll}
         scrollEventThrottle={16}
       >
-        {MOCK_POSTS.map((post) => (
-          <View key={post.id} style={styles.post}>
-            <Text style={styles.author}>{post.author}</Text>
+        {[...MOCK_POSTS, ...MOCK_POSTS].map((post, idx) => (
+          <View key={`${post.id}-${idx}`} style={styles.post}>
+            <Text style={styles.author}>@{post.author}</Text>
             <Text style={styles.postText}>{post.text}</Text>
           </View>
         ))}
@@ -155,65 +173,70 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
       {modalVisible && (
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Hora de fazer uma pausa</Text>
-            <Text style={styles.alertReason}>{alertReason}</Text>
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <Text style={styles.modalTitle}>Hora de fazer uma pausa</Text>
+              <Text style={styles.alertReason}>{alertReason}</Text>
 
-            <Text style={styles.sectionLabel}>Por que você abriu o feed?</Text>
-            <View style={styles.intentions}>
-              {INTENTIONS.map((intention) => (
-                <Pressable
-                  key={intention}
-                  style={[
-                    styles.intention,
-                    selectedIntention === intention && styles.intentionSelected,
-                  ]}
-                  onPress={() => {
-                    setSelectedIntention(intention);
-                    fetchRecommendation(intention, customInput);
-                  }}
-                >
-                  <Text>{intention}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <TextInput
-              value={customInput}
-              onChangeText={setCustomInput}
-              onBlur={() => fetchRecommendation(selectedIntention, customInput)}
-              placeholder="Conte mais, se quiser"
-              style={styles.input}
-              multiline
-            />
-
-            {isLoadingGuide ? (
-              <ActivityIndicator style={styles.loading} />
-            ) : recommendation ? (
-              <View style={styles.recommendation}>
-                <Text style={styles.recommendationTitle}>{recommendation.title}</Text>
-                {recommendation.activities.map((activity) => (
+              <Text style={styles.sectionLabel}>Por que você abriu o feed?</Text>
+              <View style={styles.intentions}>
+                {INTENTIONS.map((intention) => (
                   <Pressable
-                    key={activity}
+                    key={intention}
                     style={[
-                      styles.activity,
-                      chosenActivity === activity && styles.activitySelected,
+                      styles.intention,
+                      selectedIntention === intention && styles.intentionSelected,
                     ]}
-                    onPress={() => setChosenActivity(activity)}
+                    onPress={() => {
+                      setSelectedIntention(intention);
+                      setChosenActivity(null);
+                      fetchRecommendation(intention, customInput);
+                    }}
                   >
-                    <Text>{activity}</Text>
+                    <Text>{intention}</Text>
                   </Pressable>
                 ))}
               </View>
-            ) : null}
 
-            <View style={styles.actions}>
-              <Pressable style={styles.secondaryAction} onPress={closeModal}>
-                <Text>Continuar por enquanto</Text>
-              </Pressable>
-              <Pressable style={styles.primaryAction} onPress={finishSession}>
-                <Text style={styles.primaryText}>Encerrar sessão</Text>
-              </Pressable>
-            </View>
+              <TextInput
+                value={customInput}
+                onChangeText={setCustomInput}
+                onBlur={() => fetchRecommendation(selectedIntention, customInput)}
+                placeholder="Conte mais, se quiser"
+                placeholderTextColor="#8B9590"
+                style={styles.input}
+                multiline
+              />
+
+              {isLoadingGuide ? (
+                <ActivityIndicator style={styles.loading} color="#4A7C59" />
+              ) : recommendation ? (
+                <View style={styles.recommendation}>
+                  <Text style={styles.recommendationTitle}>{recommendation.acknowledgment}</Text>
+                  {recommendation.alternatives.map((alt) => (
+                    <Pressable
+                      key={alt.id}
+                      style={[
+                        styles.activity,
+                        chosenActivity === alt.title && styles.activitySelected,
+                      ]}
+                      onPress={() => setChosenActivity(alt.title)}
+                    >
+                      <Text style={styles.activityTitle}>{alt.title}</Text>
+                      <Text style={styles.activitySub}>{alt.subtitle}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+
+              <View style={styles.actions}>
+                <Pressable style={styles.secondaryAction} onPress={closeModal}>
+                  <Text>Continuar por enquanto</Text>
+                </Pressable>
+                <Pressable style={styles.primaryAction} onPress={finishSession}>
+                  <Text style={styles.primaryText}>Encerrar sessão</Text>
+                </Pressable>
+              </View>
+            </ScrollView>
           </View>
         </View>
       )}
@@ -222,7 +245,7 @@ export const FeedSimulatorScreen: React.FC<{ onCloseSimulator: () => void }> = (
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#fff' },
+  container: { flex: 1, backgroundColor: '#F6F7F5', paddingTop: 40 },
   header: {
     height: 56,
     paddingHorizontal: 16,
@@ -230,39 +253,60 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
-  headerTitle: { flex: 1, fontSize: 17, fontWeight: '700' },
-  timer: { color: '#666' },
+  headerTitle: { flex: 1, fontSize: 17, fontWeight: '700', color: '#1E2A24' },
+  timer: { color: '#666', fontWeight: '600' },
+  demoTriggerBtn: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    backgroundColor: '#EAF2EC',
+    borderColor: '#BFD3C4',
+    borderWidth: 1,
+    padding: 10,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  demoTriggerText: { color: '#2F5B3E', fontWeight: '600', fontSize: 13 },
   feed: { padding: 16, gap: 12 },
-  post: { padding: 16, borderRadius: 12, backgroundColor: '#f5f5f5' },
-  author: { fontWeight: '700', marginBottom: 8 },
-  postText: { fontSize: 16, lineHeight: 22 },
+  post: { padding: 16, borderRadius: 12, backgroundColor: '#FFFFFF' },
+  author: { fontWeight: '700', marginBottom: 8, color: '#24312B' },
+  postText: { fontSize: 16, lineHeight: 22, color: '#4A5550' },
   modalBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 999,
+    elevation: 20,
     backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'center',
     padding: 20,
   },
   modalCard: {
-    maxHeight: '90%',
+    maxHeight: '88%',
     borderRadius: 16,
-    backgroundColor: '#fff',
+    backgroundColor: '#FFFFFF',
     padding: 20,
   },
-  modalTitle: { fontSize: 20, fontWeight: '700', marginBottom: 8 },
+  modalTitle: { fontSize: 20, fontWeight: '700', marginBottom: 8, color: '#1E2A24' },
   alertReason: { color: '#555', marginBottom: 16 },
-  sectionLabel: { fontWeight: '700', marginBottom: 8 },
+  sectionLabel: { fontWeight: '700', marginBottom: 8, color: '#1E2A24' },
   intentions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
   intention: { borderWidth: 1, borderColor: '#ccc', borderRadius: 20, paddingVertical: 8, paddingHorizontal: 12 },
-  intentionSelected: { borderColor: '#222', backgroundColor: '#eee' },
-  input: { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 10, minHeight: 44 },
+  intentionSelected: { borderColor: '#4A7C59', backgroundColor: '#EAF2EC' },
+  input: { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 10, minHeight: 44, color: '#1E2A24' },
   loading: { marginVertical: 16 },
   recommendation: { marginTop: 12 },
-  recommendationTitle: { fontWeight: '700', marginBottom: 8 },
-  activity: { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, padding: 10, marginTop: 6 },
-  activitySelected: { borderColor: '#222', backgroundColor: '#eee' },
+  recommendationTitle: { fontSize: 13, color: '#4A5550', lineHeight: 18, marginBottom: 8 },
+  activity: { borderWidth: 1, borderColor: '#E3EAE5', backgroundColor: '#F4F7F5', borderRadius: 10, padding: 10, marginTop: 6 },
+  activitySelected: { borderColor: '#4A7C59', backgroundColor: '#EAF2EC' },
+  activityTitle: { fontWeight: '700', color: '#1E2A24', fontSize: 14 },
+  activitySub: { fontSize: 12, color: '#6D7873', marginTop: 2 },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 16 },
   secondaryAction: { padding: 12 },
-  primaryAction: { backgroundColor: '#222', borderRadius: 8, padding: 12 },
-  primaryText: { color: '#fff', fontWeight: '700' },
+  primaryAction: { backgroundColor: '#4A7C59', borderRadius: 8, padding: 12 },
+  primaryText: { color: '#FFFFFF', fontWeight: '700' },
 });
-  
